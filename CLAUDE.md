@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Running
+
+**Start the FastAPI server:**
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1
+# or equivalently:
+python main.py
+```
+
+**Run the adapter standalone (writes `golden_path_output.json`):**
+```bash
+python GoldenPath_Adapter.py
+```
+
+**Test the timestamp resolver interactively:**
+```bash
+python timestamp.py "show errors in the last 15 minutes"
+python timestamp.py  # runs built-in test suite
+```
+
+**Run the Streamlit UI** (requires FastAPI server running on port 8000):
+```bash
+streamlit run app.py
+```
+
+**Install dependencies:**
+```bash
+pip install -r requirements.txt
+```
+
+## Architecture
+
+A FastAPI service that takes a natural language query, resolves timestamps, fetches Golden Path quadrant data, and returns a conversational LLM response.
+
+**Files:**
+
+| File | Purpose |
+|---|---|
+| `main.py` | FastAPI app + `GoldenPathOrchestrator` — coordinates the full pipeline |
+| `GoldenPath_Adapter.py` | Fetches EB + RESPONSE quadrant data from the Watermelon API |
+| `timestamp.py` | Resolves natural language time expressions to Unix ms timestamps |
+| `llm_response_generator.py` | Builds prompts and calls AWS Bedrock Claude to generate responses |
+| `app.py` | Streamlit chat UI — talks to `/query/gp/stream`, shows technical details panel |
+| `config.py` | Loads all env vars from `.env` |
+| `api_models.py` | Pydantic request/response models |
+
+**Pipeline per request:**
+
+```
+POST /query/gp or /query/gp/stream
+  │
+  ├── 1. TimestampResolver.resolve_time_range(query)
+  │       - Deterministic regex → LLM fallback → 2-hour hard fallback
+  │       - Priority: query time expression → API-provided start/end → 2-hour fallback
+  │       - Enforces minimum 2-hour window
+  │
+  ├── 2. GoldenPath_Adapter.get_data(application_id, project_id, start_time, end_time)
+  │       - Keycloak password-grant → Bearer token
+  │       - Hits EB + RESPONSE quadrant endpoints
+  │       - Filters transactions with absoluteErrorRateAgainstApplication ≤ 1%
+  │       - Returns summary_EB, records_EB, summary_response, records_response
+  │
+  └── 3. LLMResponseGenerator
+          - Builds prompt with Golden Path data + time window
+          - Calls AWS Bedrock Claude (claude-sonnet-4-6)
+          - /query/gp        → blocking, returns full response
+          - /query/gp/stream → SSE: metadata → token chunks → done
+```
+
+**Quadrant keys:** `hvhe` (high-volume/high-error), `hvle`, `lvhe`, `lvle` — priority order for diagnosis is hvhe → lvhe → hvle → lvle.
+
+**`application_id` and `project_id`** always come from the API request body — never from config defaults.
+
+**`GoldenPathOrchestrator`** is a singleton initialized at FastAPI startup via lifespan. If initialization fails (e.g., missing env vars), `_orchestrator` is set to `None` and all query endpoints return 503.
+
+## API
+
+```
+GET  /                  health check
+POST /query/gp          blocking response
+POST /query/gp/stream   streaming SSE response
+```
+
+**Request body** (`QueryRequest`):
+```json
+{
+  "query": "what is the health of my application?",
+  "application_id": 2327006,
+  "project_id": 2329158,
+  "start_time": 1777919400000,
+  "end_time": 1779301800000
+}
+```
+`start_time` / `end_time` are optional — only used when the query contains no time expression.
+
+## Configuration
+
+All values loaded from `.env` via `config.py`. The app will crash on startup if any variable is missing — `config.py` casts `RESPONSE_MAX_TOKENS` and `RESPONSE_TEMPERATURE` directly without defaults.
+
+Key variables:
+
+- `KEYCLOAK_URL`, `KEYCLOAK_CLIENT_ID` — auth endpoint
+- `ADDRESS_GATEWAY_URL` — base URL; `GOLDEN_PATH_EB_API_URL` and `GOLDEN_PATH_RESPONSE_API_URL` are defined in `.env` using `${ADDRESS_GATEWAY_URL}` interpolation (expanded by python-dotenv)
+- `WM_USERNAME`, `WM_PASSWORD` — Watermelon credentials
+- `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `BEDROCK_MODEL_ID` — Bedrock config
+- `RESPONSE_MAX_TOKENS`, `RESPONSE_TEMPERATURE` — LLM generation parameters
+
+SSL verification is disabled (`verify=False`) on all Watermelon API calls — expected for the sandbox environment.
