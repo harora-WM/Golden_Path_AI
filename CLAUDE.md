@@ -97,6 +97,33 @@ POST /query/gp/stream   streaming SSE response
 ```
 `start_time` / `end_time` are optional — only used when the query contains no time expression.
 
+## Prompt engineering
+
+All prompt logic lives in `llm_response_generator.py`:
+
+- **System prompt** — `LLMResponseGenerator._build_system_prompt()` contains the full persona, data structure definitions, quadrant interpretation rules, output format (markdown tables), burn-rate severity thresholds, and the Optimization Roadmap generation algorithm including its ranking rules and token budget (≤350 tokens).
+- **User prompt** — `_build_prompt()` serializes the adapter output (both EB and RESPONSE summaries + full raw records) into a structured text block. The complete `records_EB` / `records_response` lists (after error-rate filtering) are JSON-dumped into the prompt — the LLM receives full per-transaction detail.
+
+**Bedrock invocation:**
+- Blocking: `bedrock_runtime.invoke_model()` → reads `response['body']` as bytes
+- Streaming: `bedrock_runtime.invoke_model_with_response_stream()` → iterates `content_block_delta` / `text_delta` events
+- Request body format: `anthropic_version: "bedrock-2023-05-31"` with `system` + `messages` (Messages API)
+
+## Adapter behavior
+
+**Partial success:** `get_data()` returns `None` only if both EB and RESPONSE fetches fail. If one succeeds, the combined envelope is returned with the failed view as an empty list — the LLM receives whatever data is available.
+
+**Data shaping:** `_build_summary()` uses only `records[0]` from each endpoint (top-5 API returns one summary record). The full record list is passed to the LLM prompt regardless.
+
+**Filter threshold:** `MIN_ABS_ERROR_RATE = 0.01` (%) is applied per-transaction inside each quadrant's `data` array. It is a module-level constant in `GoldenPath_Adapter.py`.
+
+## Streamlit UI
+
+- Backend URL defaults to `http://localhost:8000`; overridable per-session in the sidebar.
+- Chat history lives in `st.session_state.messages` — persists across Analyze clicks but lost on page refresh.
+- SSE request timeout: 180 s (`requests.post(..., timeout=180)`).
+- Watermelon API request timeout: 30 s (both EB and RESPONSE fetches).
+
 ## Configuration
 
 All values loaded from `.env` via `config.py`. The app will crash on startup if any variable is missing — `config.py` casts `RESPONSE_MAX_TOKENS` and `RESPONSE_TEMPERATURE` directly without defaults.

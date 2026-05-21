@@ -74,7 +74,7 @@ Two parallel quadrant views of the same application:
 - `avgPercentiles` — p50/p90/p99 in seconds
 - `ebBreached` / `responseBreached` — which SLO is violated (used for roadmap tiering)
 
-Only transactions with `absoluteErrorRateAgainstApplication > 1%` are included.
+Only transactions with `absoluteErrorRateAgainstApplication > 0.01%` are included.
 
 ---
 
@@ -323,7 +323,7 @@ IMPORTANT: All data below was fetched for the {time_window_line} window. Use thi
 Application: {summary_eb.get('application', 'Unknown')}
 Fetched At: {gp.get('fetched_at', 'Unknown')}
 Time Window: {filters.get('start_time_ms', '—')} ms → {filters.get('end_time_ms', '—')} ms
-Min Error Rate Filter: {filters.get('min_absolute_error_rate', 0.01) * 100:.0f}% (only transactions above this threshold are included)
+Min Error Rate Filter: {filters.get('min_absolute_error_rate', 0.01)}% (only transactions whose absoluteErrorRateAgainstApplication exceeds this are included)
 
 ---
 
