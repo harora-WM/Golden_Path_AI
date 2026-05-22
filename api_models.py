@@ -11,6 +11,7 @@ class QueryRequest(BaseModel):
     project_id: int = Field(..., description="Project ID")
     start_time: Optional[int] = Field(default=None, description="Start time in Unix epoch milliseconds. Only used when the query contains no time reference; ignored if the query mentions a time expression.")
     end_time: Optional[int] = Field(default=None, description="End time in Unix epoch milliseconds. Only used when the query contains no time reference; ignored if the query mentions a time expression.")
+    timezone: Optional[str] = Field(default="UTC", description="IANA timezone name (e.g. 'America/New_York'). Wall-clock expressions in the query are interpreted in this zone. Defaults to UTC.")
 
 
 # ── Sub-models ─────────────────────────────────────────────────────────────────
@@ -21,6 +22,7 @@ class TimeResolution(BaseModel):
     time_range: Optional[str] = None
     effective_time_range: Optional[str] = None
     source: Optional[str] = None
+    timezone: Optional[str] = None
 
 
 class ResponseMetadata(BaseModel):

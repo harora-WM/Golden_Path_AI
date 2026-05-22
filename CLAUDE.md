@@ -32,6 +32,8 @@ streamlit run app.py
 pip install -r requirements.txt
 ```
 
+There is no automated test suite. Interactive CLI modes (`timestamp.py`, `GoldenPath_Adapter.py`) are the only test paths.
+
 ## Architecture
 
 A FastAPI service that takes a natural language query, resolves timestamps, fetches Golden Path quadrant data, and returns a conversational LLM response.
@@ -92,10 +94,11 @@ POST /query/gp/stream   streaming SSE response
   "application_id": 2327006,
   "project_id": 2329158,
   "start_time": 1777919400000,
-  "end_time": 1779301800000
+  "end_time": 1779301800000,
+  "timezone": "America/New_York"
 }
 ```
-`start_time` / `end_time` are optional — only used when the query contains no time expression.
+`start_time` / `end_time` are optional — only used when the query contains no time expression. `timezone` is optional (defaults to `"UTC"`) — IANA timezone name used to interpret wall-clock expressions in the query.
 
 ## Prompt engineering
 
@@ -103,11 +106,18 @@ All prompt logic lives in `llm_response_generator.py`:
 
 - **System prompt** — `LLMResponseGenerator._build_system_prompt()` contains the full persona, data structure definitions, quadrant interpretation rules, output format (markdown tables), burn-rate severity thresholds, and the Optimization Roadmap generation algorithm including its ranking rules and token budget (≤350 tokens).
 - **User prompt** — `_build_prompt()` serializes the adapter output (both EB and RESPONSE summaries + full raw records) into a structured text block. The complete `records_EB` / `records_response` lists (after error-rate filtering) are JSON-dumped into the prompt — the LLM receives full per-transaction detail.
+- **`_build_request_body()`** is factored out separately so the same body format is used by both blocking (`invoke_model`) and streaming (`invoke_model_with_response_stream`) paths.
 
 **Bedrock invocation:**
 - Blocking: `bedrock_runtime.invoke_model()` → reads `response['body']` as bytes
 - Streaming: `bedrock_runtime.invoke_model_with_response_stream()` → iterates `content_block_delta` / `text_delta` events
 - Request body format: `anthropic_version: "bedrock-2023-05-31"` with `system` + `messages` (Messages API)
+
+## Timestamp resolution
+
+`timestamp.py` makes its own separate Bedrock call for time parsing (distinct from the main response generation call). The LLM fallback in `_parse_with_llm()` uses `temperature: 0.0` and `max_tokens: 128` — it extracts `{"start_time": ..., "end_time": ...}` or `{"ambiguous": true}` and returns `None` on ambiguity, which triggers the 2-hour hard fallback.
+
+`resolve_time_range(query, timezone_str="UTC")` accepts an IANA timezone name. All wall-clock expressions ("yesterday", "this morning", "between 3pm and 5pm") are interpreted in that zone; returned timestamps are always UTC milliseconds. The return dict includes `index` (`"HOURLY"` for ≤3 days, `"DAILY"` for >3 days) and `index_reason`. The `timezone_str` flows from `QueryRequest.timezone` → both route handlers → `process_query` / `process_query_stream` → `_prepare_context` → `_resolve_timestamps` → `resolve_time_range()`.
 
 ## Adapter behavior
 
@@ -120,6 +130,7 @@ All prompt logic lives in `llm_response_generator.py`:
 ## Streamlit UI
 
 - Backend URL defaults to `http://localhost:8000`; overridable per-session in the sidebar.
+- Sidebar has a **Timezone (IANA)** input (defaults to `"UTC"`) that is sent as `timezone` in every request payload.
 - Chat history lives in `st.session_state.messages` — persists across Analyze clicks but lost on page refresh.
 - SSE request timeout: 180 s (`requests.post(..., timeout=180)`).
 - Watermelon API request timeout: 30 s (both EB and RESPONSE fetches).
@@ -128,12 +139,29 @@ All prompt logic lives in `llm_response_generator.py`:
 
 All values loaded from `.env` via `config.py`. The app will crash on startup if any variable is missing — `config.py` casts `RESPONSE_MAX_TOKENS` and `RESPONSE_TEMPERATURE` directly without defaults.
 
-Key variables:
+Required `.env` variables:
 
-- `KEYCLOAK_URL`, `KEYCLOAK_CLIENT_ID` — auth endpoint
-- `ADDRESS_GATEWAY_URL` — base URL; `GOLDEN_PATH_EB_API_URL` and `GOLDEN_PATH_RESPONSE_API_URL` are defined in `.env` using `${ADDRESS_GATEWAY_URL}` interpolation (expanded by python-dotenv)
-- `WM_USERNAME`, `WM_PASSWORD` — Watermelon credentials
-- `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `BEDROCK_MODEL_ID` — Bedrock config
-- `RESPONSE_MAX_TOKENS`, `RESPONSE_TEMPERATURE` — LLM generation parameters
+```
+# Keycloak auth
+KEYCLOAK_URL=https://...
+KEYCLOAK_CLIENT_ID=...
 
-SSL verification is disabled (`verify=False`) on all Watermelon API calls — expected for the sandbox environment.
+# Watermelon API
+ADDRESS_GATEWAY_URL=https://...
+GOLDEN_PATH_EB_API_URL=${ADDRESS_GATEWAY_URL}/api/transactions/top-5/quadrant/EB
+GOLDEN_PATH_RESPONSE_API_URL=${ADDRESS_GATEWAY_URL}/api/transactions/top-5/quadrant/RESPONSE
+WM_USERNAME=...
+WM_PASSWORD=...
+
+# AWS Bedrock
+AWS_REGION=...
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+BEDROCK_MODEL_ID=...
+
+# LLM generation
+RESPONSE_MAX_TOKENS=4096
+RESPONSE_TEMPERATURE=0.1
+```
+
+`GOLDEN_PATH_EB_API_URL` and `GOLDEN_PATH_RESPONSE_API_URL` use `${ADDRESS_GATEWAY_URL}` interpolation expanded by python-dotenv. SSL verification is disabled (`verify=False`) on all Watermelon API calls — expected for the sandbox environment.

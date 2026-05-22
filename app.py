@@ -180,6 +180,7 @@ with st.sidebar:
     st.divider()
     st.subheader("🕐 Time Override")
     st.caption("Leave blank to auto-extract from query.")
+    timezone_input = st.text_input("Timezone (IANA)", value="UTC", placeholder="e.g. America/New_York")
     start_input = st.text_input("Start Time (Unix ms)", value="", placeholder="e.g. 1777997654508")
     end_input   = st.text_input("End Time (Unix ms)",   value="", placeholder="e.g. 1779293654508")
 
@@ -224,6 +225,7 @@ if query:
                 "query": query,
                 "application_id": int(app_id),
                 "project_id": int(project_id),
+                "timezone": timezone_input.strip() or "UTC",
             }
             if start_input.strip():
                 payload["start_time"] = int(start_input.strip())
